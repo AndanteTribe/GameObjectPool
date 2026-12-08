@@ -48,6 +48,11 @@ namespace AndanteTribe.Unity.Extensions.Tests
         [UnityTest]
         public IEnumerator PreallocateAsync_CreatesInactiveInstancesUnderRoot() => Run(async () =>
         {
+            _root!.position = new Vector3(5, 6, 7);
+            _root.rotation = Quaternion.Euler(0, 45, 0);
+            _prefab!.transform.position = new Vector3(1, 2, 3);
+            _prefab.transform.rotation = Quaternion.Euler(10, 20, 30);
+
             await _pool!.PreallocateAsync(3);
 
             Assert.That(_pool.Count, Is.EqualTo(3));
@@ -56,7 +61,10 @@ namespace AndanteTribe.Unity.Extensions.Tests
 
             for (var i = 0; i < _root.childCount; i++)
             {
-                Assert.That(_root.GetChild(i).gameObject.activeSelf, Is.False);
+                var child = _root.GetChild(i);
+                Assert.That(child.gameObject.activeSelf, Is.False);
+                Assert.That(Vector3.Distance(child.position, _prefab.transform.position), Is.LessThan(0.0001f));
+                Assert.That(Quaternion.Angle(child.rotation, _prefab.transform.rotation), Is.LessThan(0.01f));
             }
         });
 
@@ -234,7 +242,24 @@ namespace AndanteTribe.Unity.Extensions.Tests
         {
             using var cts = new CancellationTokenSource();
             cts.Cancel();
-            await AssertCanceled(Call(api, cts.Token), cts.Token);
+            var token = cts.Token;
+            switch (api)
+            {
+                case "Preallocate":
+                    var pending = _pool!.PreallocateAsync(10, token);
+                    AssertPreCanceled(pending.IsCanceled, () => pending.GetAwaiter().GetResult(), token);
+                    break;
+                case "Rent":
+                    var rent = _pool!.RentAsync(token);
+                    AssertPreCanceled(rent.IsCanceled, () => rent.GetAwaiter().GetResult(), token);
+                    break;
+                case "RentScope":
+                    var scope = _pool!.RentScopeAsync(token);
+                    AssertPreCanceled(scope.IsCanceled, () => scope.GetAwaiter().GetResult(), token);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(api));
+            }
             Assert.That(_reference!.LoadCount, Is.Zero);
             await AssertNoClones();
         });
@@ -274,8 +299,10 @@ namespace AndanteTribe.Unity.Extensions.Tests
             var instance = _root!.GetChild(0).gameObject;
             using var cts = new CancellationTokenSource();
             cts.Cancel();
-            await AssertCanceled(Call("Rent", cts.Token), cts.Token);
-            await AssertCanceled(Call("RentScope", cts.Token), cts.Token);
+            var rent = _pool.RentAsync(cts.Token);
+            AssertPreCanceled(rent.IsCanceled, () => rent.GetAwaiter().GetResult(), cts.Token);
+            var scope = _pool.RentScopeAsync(cts.Token);
+            AssertPreCanceled(scope.IsCanceled, () => scope.GetAwaiter().GetResult(), cts.Token);
             Assert.That(_pool.Count, Is.EqualTo(1));
             Assert.That(instance.activeSelf, Is.False);
             Assert.That(_reference!.LoadCount, Is.EqualTo(1));
@@ -288,11 +315,32 @@ namespace AndanteTribe.Unity.Extensions.Tests
             var expected = new InvalidOperationException("Load failed");
             _reference!.OnLoad = _ => new ValueTask<PooledComponent>(Task.FromException<PooledComponent>(expected));
             Exception? actual = null;
-            try { await Call(api); }
+            try
+            { await Call(api); }
             catch (Exception exception) { actual = exception; }
             Assert.That(actual, Is.SameAs(expected));
             await AssertNoClones();
         });
+
+        [Test]
+        public void SynchronousLoadFailure_ReturnsFaultedOperation()
+        {
+            var expected = new InvalidOperationException("Load failed");
+            _reference!.OnLoad = _ => throw expected;
+
+            var preallocate = _pool!.PreallocateAsync(1);
+            Assert.That(preallocate.IsFaulted, Is.True);
+            Assert.That(Assert.Throws<InvalidOperationException>(() => preallocate.GetAwaiter().GetResult()), Is.SameAs(expected));
+            var rent = _pool.RentAsync();
+            Assert.That(rent.IsFaulted, Is.True);
+            Assert.That(Assert.Throws<InvalidOperationException>(() => rent.GetAwaiter().GetResult()), Is.SameAs(expected));
+            var scope = _pool.RentScopeAsync();
+            Assert.That(scope.IsFaulted, Is.True);
+            Assert.That(Assert.Throws<InvalidOperationException>(() => scope.GetAwaiter().GetResult()), Is.SameAs(expected));
+
+            Assert.That(_pool.Count, Is.Zero);
+            Assert.That(_root!.childCount, Is.Zero);
+        }
 
         [UnityTest]
         public IEnumerator ConcurrentCalls_CancelingOneDoesNotDestroyTheOther() => Run(async () =>
@@ -345,12 +393,12 @@ namespace AndanteTribe.Unity.Extensions.Tests
         [UnityTest]
         public IEnumerator Preallocate_InvalidCount_DoesNotLoad() => Run(async () =>
         {
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
             foreach (var count in new[] { 0, -1 })
             {
-                Exception? actual = null;
-                try { await _pool!.PreallocateAsync(count); }
-                catch (Exception exception) { actual = exception; }
-                Assert.That(actual, Is.TypeOf<ArgumentOutOfRangeException>());
+                var exception = Assert.Throws<ArgumentOutOfRangeException>(() => _pool!.PreallocateAsync(count, cts.Token));
+                Assert.That(exception!.ParamName, Is.EqualTo("count"));
             }
             Assert.That(_reference!.LoadCount, Is.Zero);
             await AssertNoClones();
@@ -374,7 +422,8 @@ namespace AndanteTribe.Unity.Extensions.Tests
                 cts.Cancel();
                 // The native awaiter reports cancellation; its exception need not carry our token.
                 var canceled = false;
-                try { await waiting; }
+                try
+                { await waiting; }
                 catch (OperationCanceledException) { canceled = true; }
                 Assert.That(canceled, Is.True);
                 Assert.That(operation.isDone, Is.True);
@@ -383,7 +432,8 @@ namespace AndanteTribe.Unity.Extensions.Tests
             finally
             {
                 operation.allowSceneActivation = true;
-                if (!operation.isDone) operation.Cancel();
+                if (!operation.isDone)
+                    operation.Cancel();
             }
         });
 
@@ -396,19 +446,33 @@ namespace AndanteTribe.Unity.Extensions.Tests
         {
             switch (api)
             {
-                case "Preallocate": await _pool!.PreallocateAsync(10, token); break;
-                case "Rent": _pool!.Return(await _pool.RentAsync(token)); break;
-                case "RentScope":
-                    using (await _pool!.RentScopeAsync(token)) { }
+                case "Preallocate":
+                    await _pool!.PreallocateAsync(10, token);
                     break;
-                default: throw new ArgumentOutOfRangeException(nameof(api));
+                case "Rent":
+                    _pool!.Return(await _pool.RentAsync(token));
+                    break;
+                case "RentScope":
+                    using (await _pool!.RentScopeAsync(token))
+                    { }
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(api));
             }
+        }
+
+        private static void AssertPreCanceled(bool isCanceled, TestDelegate getResult, CancellationToken token)
+        {
+            Assert.That(isCanceled, Is.True);
+            var exception = Assert.Catch<OperationCanceledException>(getResult);
+            Assert.That(exception!.CancellationToken, Is.EqualTo(token));
         }
 
         private static async ValueTask AssertCanceled(ValueTask pending, CancellationToken token)
         {
             OperationCanceledException? actual = null;
-            try { await pending; }
+            try
+            { await pending; }
             catch (OperationCanceledException exception) { actual = exception; }
             Assert.That(actual, Is.Not.Null, "Expected cancellation, not success or a null result.");
             // Preserve the native exception; Unity's awaiter need not include this token.
@@ -418,7 +482,8 @@ namespace AndanteTribe.Unity.Extensions.Tests
         private async ValueTask AssertNoClones()
         {
             // Wait beyond deferred Destroy and check again for late native completion.
-            for (var i = 0; i < 5; i++) await Awaitable.NextFrameAsync();
+            for (var i = 0; i < 5; i++)
+                await Awaitable.NextFrameAsync();
             Assert.That(_pool!.Count, Is.Zero);
             Assert.That(_root!.childCount, Is.Zero);
             var components = Object.FindObjectsByType<PooledComponent>(
