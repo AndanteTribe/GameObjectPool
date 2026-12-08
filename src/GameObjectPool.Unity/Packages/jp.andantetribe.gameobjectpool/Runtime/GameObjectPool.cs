@@ -101,7 +101,17 @@ namespace AndanteTribe.Unity.Extensions
             {
                 var original = await pool._reference.LoadAsync(cancellationToken);
                 var instances = await Object.InstantiateAsync(
-                    original, count, pool.CreateInstantiateParameters(), cancellationToken);
+                    original,
+                    count,
+                    new InstantiateParameters
+                    {
+                        parent = pool._root,
+                        worldSpace = true,
+#if ENABLE_ORIGINAL_IMMUTABLE
+                        originalImmutable = true,
+#endif
+                    },
+                    cancellationToken);
                 foreach (var instance in instances)
                 {
                     instance.gameObject.SetActive(false);
@@ -138,7 +148,17 @@ namespace AndanteTribe.Unity.Extensions
             {
                 var original = await pool._reference.LoadAsync(cancellationToken);
                 var results = await Object.InstantiateAsync(
-                    original, 1, pool.CreateInstantiateParameters(), cancellationToken);
+                    original,
+                    1,
+                    new InstantiateParameters
+                    {
+                        parent = pool._root,
+                        worldSpace = true,
+#if ENABLE_ORIGINAL_IMMUTABLE
+                        originalImmutable = true,
+#endif
+                    },
+                    cancellationToken);
                 return results[0];
             }
         }
@@ -164,19 +184,6 @@ namespace AndanteTribe.Unity.Extensions
                 var instance = await pending;
                 return new RentScope(pool, instance);
             }
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private InstantiateParameters CreateInstantiateParameters()
-        {
-            return new InstantiateParameters
-            {
-                parent = _root,
-                worldSpace = true,
-#if ENABLE_ORIGINAL_IMMUTABLE
-                originalImmutable = true,
-#endif
-            };
         }
 
         /// <summary>
