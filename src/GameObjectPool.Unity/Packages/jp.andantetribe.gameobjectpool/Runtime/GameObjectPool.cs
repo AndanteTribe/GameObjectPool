@@ -90,7 +90,10 @@ namespace AndanteTribe.Unity.Extensions
             {
                 throw new ArgumentOutOfRangeException(nameof(count));
             }
-            cancellationToken.ThrowIfCancellationRequested();
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return new ValueTask(Task.FromCanceled(cancellationToken));
+            }
 
             return PreallocateCoreAsync(this, count, cancellationToken);
 
@@ -98,7 +101,17 @@ namespace AndanteTribe.Unity.Extensions
             {
                 var original = await pool._reference.LoadAsync(cancellationToken);
                 var instances = await Object.InstantiateAsync(
-                    original, count, new InstantiateParameters { parent = pool._root, worldSpace = true }, cancellationToken);
+                    original,
+                    count,
+                    new InstantiateParameters
+                    {
+                        parent = pool._root,
+                        worldSpace = true,
+#if ENABLE_ORIGINAL_IMMUTABLE
+                        originalImmutable = true,
+#endif
+                    },
+                    cancellationToken);
                 foreach (var instance in instances)
                 {
                     instance.gameObject.SetActive(false);
@@ -113,9 +126,13 @@ namespace AndanteTribe.Unity.Extensions
         /// </summary>
         /// <param name="cancellationToken"></param>
         /// <returns></returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ValueTask<T> RentAsync(CancellationToken cancellationToken = default)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return new ValueTask<T>(Task.FromCanceled<T>(cancellationToken));
+            }
             if (_pool.Count > 0)
             {
                 var last = _pool.Count - 1;
@@ -131,7 +148,17 @@ namespace AndanteTribe.Unity.Extensions
             {
                 var original = await pool._reference.LoadAsync(cancellationToken);
                 var results = await Object.InstantiateAsync(
-                    original, 1, new InstantiateParameters { parent = pool._root, worldSpace = true }, cancellationToken);
+                    original,
+                    1,
+                    new InstantiateParameters
+                    {
+                        parent = pool._root,
+                        worldSpace = true,
+#if ENABLE_ORIGINAL_IMMUTABLE
+                        originalImmutable = true,
+#endif
+                    },
+                    cancellationToken);
                 return results[0];
             }
         }
@@ -141,6 +168,7 @@ namespace AndanteTribe.Unity.Extensions
         /// </summary>
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>The rented instance and <see cref="IDisposable"/> for release.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ValueTask<RentScope> RentScopeAsync(CancellationToken cancellationToken = default)
         {
             var pending = RentAsync(cancellationToken);
